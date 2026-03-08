@@ -25,8 +25,9 @@ if (!fs.existsSync('uploads')) {
 
 async function getGeminiAdvice(disease, retries = 3) {
     const API_KEY = process.env.GEMINI_API_KEY;
-    // Updated March 2026: Using latest flash-preview ID
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${API_KEY}`;
+    
+    // ✅ FIXED: Correct Model ID and added the key variable to the URL
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent?key=${API_KEY}`;
 
     for (let i = 0; i < retries; i++) {
         try {
@@ -34,28 +35,36 @@ async function getGeminiAdvice(disease, retries = 3) {
                 contents: [{ 
                     role: "user", 
                     parts: [{ 
-                        text: `The diagnostic system has detected a potential '${disease}'. Provide 3 clinical-grade skincare management tips. Focus on observation, UV protection, and professional consultation. Keep the tone formal and medical.` 
+                        text: `The diagnostic system has detected a potential '${disease}'. 
+                        1. Provide 3 clinical-grade skincare management tips.
+                        2. Provide a table of standard active ingredients with these columns:
+                           | Ingredient | Usage Duration | Clinical Purpose |
+                        3. Tone: Formal medical report.
+                        4. Include a disclaimer: 'AI-generated reference, not a prescription.'` 
                     }] 
                 }]
             });
             
-            // Joining all parts in case the AI provides a disclaimer separately
             const parts = response.data.candidates[0].content.parts;
             return parts.map(p => p.text).join(" ").trim();
 
         } catch (e) {
-            // Handle 503 Overload (High demand in 2026)
+            // Handle specific 404 (wrong model name) immediately
+            if (e.response && e.response.status === 404) {
+                console.error("❌ Model not found. Ensure you are using 'gemini-3.1-flash-lite-preview'.");
+                return "Internal Error: Model configuration mismatch.";
+            }
+            // Handle 503 (Google busy)
             if (e.response && e.response.status === 503 && i < retries - 1) {
-                console.log(`🔄 Google busy (Attempt ${i+1}/${retries}). Retrying in 2s...`);
+                console.log(`🔄 Google busy (Attempt ${i+1}). Retrying...`);
                 await new Promise(res => setTimeout(res, 2000));
                 continue;
             }
-            console.error("❌ Gemini API Error:", e.response ? JSON.stringify(e.response.data.error) : e.message);
-            return "Clinical advice is currently unavailable. Please consult a board-certified dermatologist for a formal evaluation.";
+            console.error("❌ Gemini API Error:", e.response ? e.response.data : e.message);
+            return "Advice currently unavailable. Consult a dermatologist.";
         }
     }
 }
-
 app.post('/analyze', upload.single('image'), (req, res) => {
     console.log("📸 Image received for analysis...");
     if (!req.file) return res.status(400).send('No image uploaded.');

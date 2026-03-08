@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import axios from 'axios';
-import ReactMarkdown from 'react-markdown'; // 1. Import the library
-import { Upload, Activity, ShieldAlert, FileText, CheckCircle, RefreshCcw, AlertTriangle } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
+import { 
+  Upload, Activity, FileText, RefreshCcw, 
+  AlertTriangle, Download, CheckCircle 
+} from 'lucide-react';
 
 function App() {
   const [file, setFile] = useState(null);
@@ -9,6 +15,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
 
+  // --- 1. FILE SELECTION ---
   const handleFileChange = (e) => {
     const selectedFile = e.target.files[0];
     if (selectedFile) {
@@ -18,6 +25,7 @@ function App() {
     }
   };
 
+  // --- 2. ANALYSIS LOGIC ---
   const handleAnalyze = async () => {
     if (!file) return;
     setLoading(true);
@@ -30,93 +38,187 @@ function App() {
       setResult(response.data);
     } catch (error) {
       console.error("Connection Error:", error);
-      alert("System Offline: Unable to reach the diagnostic server.");
+      alert("System Offline: Ensure the backend server is running on port 5000.");
     } finally {
       setLoading(false);
     }
   };
 
+  // --- 3. PDF GENERATION LOGIC ---
+  const handleDownloadPDF = () => {
+    if (!result) return;
+    
+    try {
+      const doc = new jsPDF();
+
+      // Header Background
+      doc.setFillColor(30, 58, 138); 
+      doc.rect(0, 0, 210, 35, 'F');
+      
+      // Header Text
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(20);
+      doc.text("DERMA-LOGIC AI: CLINICAL REPORT", 14, 22);
+      
+      doc.setFontSize(9);
+      doc.text(`GENERATED: ${new Date().toLocaleString().toUpperCase()}`, 14, 30);
+
+      // Condition Info
+      doc.setTextColor(40, 44, 52);
+      doc.setFontSize(14);
+      doc.setFont(undefined, 'bold');
+      doc.text(`CONDITION: ${result.disease.toUpperCase()}`, 14, 50);
+
+      // Extract Table Rows from Gemini Markdown
+      const rows = [];
+      const lines = result.recommendation.split('\n');
+      lines.forEach(line => {
+        if (line.trim().startsWith('|') && !line.includes('---')) {
+          const cols = line.split('|').map(c => c.trim()).filter(c => c !== "");
+          // Exclude the header row if it's already there
+          if (cols.length >= 2 && !cols[0].toLowerCase().includes('ingredient')) {
+            rows.push(cols);
+          }
+        }
+      });
+
+      // Render the Table
+      autoTable(doc, {
+        startY: 55,
+        head: [['ACTIVE INGREDIENT', 'DURATION', 'PURPOSE']],
+        body: rows,
+        theme: 'striped',
+        headStyles: { fillColor: [37, 99, 235] },
+        styles: { fontSize: 9 }
+      });
+
+      // Guidance Text
+      const finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 15 : 60;
+      doc.setFontSize(12);
+      doc.setFont(undefined, 'bold');
+      doc.text("CLINICAL MANAGEMENT GUIDANCE:", 14, finalY);
+      
+      doc.setFontSize(10);
+      doc.setFont(undefined, 'normal');
+      const cleanText = result.recommendation.replace(/[|#*]/g, ""); // Remove MD chars
+      const splitText = doc.splitTextToSize(cleanText, 180);
+      doc.text(splitText, 14, finalY + 8);
+
+      // Footer
+      doc.setFontSize(8);
+      doc.setTextColor(150);
+      doc.text("CONFIDENTIAL: For professional reference only. Not a legal prescription.", 14, 285);
+
+      doc.save(`DermaLogic_${result.disease}_Report.pdf`);
+    } catch (err) {
+      console.error("PDF Error:", err);
+      alert("Error generating PDF. Check console.");
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-gray-100 font-sans text-slate-900 p-4 md:p-8">
+    <div className="min-h-screen bg-slate-50 font-sans text-slate-900 p-4 md:p-8">
       <div className="max-w-2xl mx-auto space-y-6">
         
         {/* Header */}
-        <header className="flex items-center justify-between bg-white p-5 rounded-2xl shadow-sm border border-gray-200">
+        <header className="flex items-center justify-between bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
           <div className="flex items-center gap-3">
             <Activity className="text-blue-600" size={24} />
-            <h1 className="text-lg font-bold tracking-tight text-gray-800 uppercase">DERMA-LOGIC <span className="text-blue-600 font-black">AI</span></h1>
+            <h1 className="text-lg font-bold tracking-tight text-slate-800 uppercase italic">
+              DERMA-LOGIC <span className="text-blue-600 font-black">AI</span>
+            </h1>
           </div>
-          <span className="text-[10px] bg-gray-100 px-2 py-1 rounded font-mono text-gray-500">VERSION 2026.1</span>
+          <div className="flex items-center gap-2">
+            <CheckCircle className="text-green-500" size={14} />
+            <span className="text-[10px] font-mono text-slate-500">SYSTEM ACTIVE</span>
+          </div>
         </header>
 
         {/* Imaging Section */}
-        <section className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
-          <div className="p-6">
-            {!preview ? (
-              <label className="flex flex-col items-center justify-center w-full h-64 border-2 border-dashed border-gray-200 rounded-xl cursor-pointer hover:bg-blue-50 transition-all">
-                <Upload className="text-gray-300 mb-2" size={32} />
-                <p className="text-sm font-medium text-gray-400">Upload Clinical Image</p>
-                <input type="file" className="hidden" onChange={handleFileChange} accept="image/*" />
-              </label>
-            ) : (
-              <div className="space-y-4">
-                <div className="relative rounded-xl overflow-hidden border border-gray-200 bg-black">
-                  <img src={preview} alt="Scan Preview" className="w-full max-h-96 object-contain" />
-                  <button onClick={() => {setPreview(null); setResult(null);}} className="absolute top-4 right-4 bg-white/90 p-2 rounded-full shadow-md text-red-500">
-                    <RefreshCcw size={18} />
-                  </button>
-                </div>
-                <button onClick={handleAnalyze} disabled={loading} className="w-full py-4 rounded-xl bg-blue-600 text-white font-bold hover:bg-blue-700 disabled:bg-gray-300 transition-all">
-                  {loading ? "Analyzing..." : "Generate AI Report"}
+        <section className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+          {!preview ? (
+            <label className="flex flex-col items-center justify-center w-full h-64 border-2 border-dashed border-slate-200 rounded-xl cursor-pointer hover:bg-blue-50 transition-all group">
+              <Upload className="text-slate-300 group-hover:text-blue-400 mb-2 transition-colors" size={40} />
+              <p className="text-sm font-semibold text-slate-400 group-hover:text-blue-500">Capture or Upload Skin Lesion</p>
+              <input type="file" className="hidden" onChange={handleFileChange} accept="image/*" />
+            </label>
+          ) : (
+            <div className="space-y-4">
+              <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-900">
+                <img src={preview} alt="Lesion Preview" className="w-full max-h-[400px] object-contain mx-auto" />
+                <button 
+                  onClick={() => {setPreview(null); setResult(null);}} 
+                  className="absolute top-4 right-4 bg-white/90 p-2 rounded-full shadow-lg text-red-500 hover:bg-red-50"
+                >
+                  <RefreshCcw size={20} />
                 </button>
               </div>
-            )}
-          </div>
+              <button 
+                onClick={handleAnalyze} 
+                disabled={loading} 
+                className="w-full py-4 rounded-xl bg-blue-600 text-white font-bold text-lg hover:bg-blue-700 disabled:bg-slate-300 shadow-md shadow-blue-100 transition-all active:scale-[0.98]"
+              >
+                {loading ? "Processing Clinical Data..." : "Generate Diagnostic Report"}
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Results Section */}
         {result && (
-          <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
+          <div className="animate-in fade-in slide-in-from-bottom-6 duration-700 space-y-6">
             
             {/* Condition Header */}
-            <div className="bg-white rounded-2xl shadow-sm border-l-4 border-l-blue-600 p-6 border border-gray-200">
-              <h3 className="text-xs font-bold text-gray-400 uppercase tracking-widest">Diagnostic Impression:</h3>
-              <p className="text-3xl font-black text-gray-900 mt-1 uppercase italic tracking-tight">{result.disease}</p>
+            <div className="bg-white rounded-2xl shadow-sm border-l-8 border-l-blue-600 p-8 border border-slate-200">
+              <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-1">AI Diagnostic Impression</h3>
+              <p className="text-4xl font-black text-slate-900 uppercase italic leading-none">{result.disease}</p>
             </div>
 
-            {/* Markdown Advice Card */}
-            <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
-              <div className="p-4 border-b border-gray-100 bg-gray-50 flex items-center gap-2">
-                <FileText size={16} className="text-gray-400" />
-                <h2 className="text-xs font-bold uppercase tracking-widest text-gray-500">Clinical Management Guidance</h2>
+            {/* Advice Content Card */}
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                   <FileText size={18} className="text-blue-600" />
+                   <h2 className="text-xs font-bold uppercase tracking-widest text-slate-500">Guidance & Management</h2>
+                </div>
               </div>
               
-              {/* 2. RENDER THE MARKDOWN HERE */}
-              <div className="p-8 prose prose-slate max-w-none text-gray-700 leading-relaxed">
-                <ReactMarkdown
+              <div className="p-8 prose prose-blue max-w-none text-slate-700 overflow-x-auto">
+                <ReactMarkdown 
+                  remarkPlugins={[remarkGfm]}
                   components={{
-                    // Style markdown elements with Tailwind
-                    strong: ({node, ...props}) => <span className="font-bold text-slate-900 underline decoration-blue-200 decoration-2" {...props} />,
-                    p: ({node, ...props}) => <p className="mb-4 last:mb-0" {...props} />,
-                    li: ({node, ...props}) => <li className="list-disc ml-4 mb-2" {...props} />,
+                    table: ({node, ...props}) => <div className="overflow-x-auto my-6"><table className="min-w-full border border-slate-200 rounded-lg" {...props} /></div>,
+                    th: ({node, ...props}) => <th className="bg-slate-50 border-b border-slate-200 p-3 text-left text-xs font-bold text-slate-600 uppercase" {...props} />,
+                    td: ({node, ...props}) => <td className="p-3 border-b border-slate-100 text-sm" {...props} />,
+                    strong: ({node, ...props}) => <span className="font-bold text-blue-900" {...props} />,
                   }}
                 >
                   {result.recommendation}
                 </ReactMarkdown>
+
+                {/* THE DOWNLOAD BUTTON - Appears right after the text response */}
+                <div className="mt-10 pt-6 border-t border-slate-100 flex flex-col sm:flex-row gap-4 items-center justify-between">
+                  <div className="flex items-center gap-2 text-slate-400 italic text-sm">
+                    <CheckCircle size={16} /> 
+                    Ready for Clinical Download
+                  </div>
+                  <button 
+                    onClick={handleDownloadPDF}
+                    className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-8 py-4 rounded-xl font-bold transition-all shadow-xl hover:shadow-slate-200 active:scale-95"
+                  >
+                    <Download size={20} />
+                    Download Patient Report
+                  </button>
+                </div>
               </div>
 
+              {/* Warning Footer */}
               <div className="p-4 bg-amber-50 border-t border-amber-100 flex items-start gap-3">
-                <AlertTriangle className="text-amber-600 shrink-0" size={18} />
-                <p className="text-[11px] text-amber-800 leading-tight">
-                  NOTICE: This computational analysis requires confirmation via clinical pathology. Contact a specialist immediately if the lesion exhibits rapid morphological changes.
+                <AlertTriangle className="text-amber-600 shrink-0 mt-1" size={18} />
+                <p className="text-[11px] text-amber-900 leading-snug">
+                  <strong>URGENT:</strong> This report is for educational purposes. 100% diagnostic accuracy is not guaranteed by AI. All pharmaceutical interventions must be validated by a licensed practitioner.
                 </p>
               </div>
-            </div>
-
-            {/* Disclaimer Footer */}
-            <div className="p-6 bg-slate-800 rounded-2xl text-[10px] text-slate-400 uppercase tracking-tighter leading-normal text-justify">
-              <p className="font-bold text-white mb-2 underline decoration-red-500">REGULATORY DISCLAIMER</p>
-              This report is generated by a generative AI model (Gemini 3 Flash). It does not substitute for a biopsy or a professional dermatological diagnosis. The accuracy of "SkinScan AI" has not been evaluated by the FDA or local health authorities.
             </div>
           </div>
         )}
