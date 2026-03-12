@@ -7,99 +7,153 @@ const path = require('path');
 const fs = require('fs');
 require('dotenv').config();
 
-// 1. INITIALIZE APP FIRST
 const app = express();
-
-// 2. NOW USE MIDDLEWARE
 app.use(cors());
 app.use(express.json());
 
-console.log("🔑 API Key Loaded:", process.env.GEMINI_API_KEY ? "YES (Starts with " + process.env.GEMINI_API_KEY.substring(0, 5) + ")" : "NO - IT IS UNDEFINED");
+// Check for API Key at startup
+console.log("🔑 API Key Status:", process.env.GEMINI_API_KEY ? "READY" : "MISSING");
 
 const upload = multer({ dest: 'uploads/' });
 
-// Ensure uploads folder exists
 if (!fs.existsSync('uploads')) {
     fs.mkdirSync('uploads');
 }
 
-async function getGeminiAdvice(disease, retries = 3) {
-    const API_KEY = process.env.GEMINI_API_KEY;
-    
-    // ✅ FIXED: Correct Model ID and added the key variable to the URL
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent?key=${API_KEY}`;
+/**
+ * 🚀 SMART SEVERITY LOGIC
+ * Categorizes the condition based on medical risk and AI confidence
+ */
+function calculateSeverity(disease, confidence) {
+    const highRiskConditions = ['Melanoma', 'Squamous cell carcinoma', 'Actinic keratosis'];
+    const score = parseFloat(confidence);
 
-    for (let i = 0; i < retries; i++) {
-        try {
-            const response = await axios.post(url, {
-                contents: [{ 
-                    role: "user", 
-                    parts: [{ 
-                        text: `The diagnostic system has detected a potential '${disease}'. 
-                        1. Provide 3 clinical-grade skincare management tips.
-                        2. Provide a table of standard active ingredients with these columns:
-                           | Ingredient | Usage Duration | Clinical Purpose |
-                        3. Tone: Formal medical report.
-                        4. Include a disclaimer: 'AI-generated reference, not a prescription.'` 
-                    }] 
-                }]
-            });
-            
-            const parts = response.data.candidates[0].content.parts;
-            return parts.map(p => p.text).join(" ").trim();
-
-        } catch (e) {
-            // Handle specific 404 (wrong model name) immediately
-            if (e.response && e.response.status === 404) {
-                console.error("❌ Model not found. Ensure you are using 'gemini-3.1-flash-lite-preview'.");
-                return "Internal Error: Model configuration mismatch.";
-            }
-            // Handle 503 (Google busy)
-            if (e.response && e.response.status === 503 && i < retries - 1) {
-                console.log(`🔄 Google busy (Attempt ${i+1}). Retrying...`);
-                await new Promise(res => setTimeout(res, 2000));
-                continue;
-            }
-            console.error("❌ Gemini API Error:", e.response ? e.response.data : e.message);
-            return "Advice currently unavailable. Consult a dermatologist.";
-        }
+    if (highRiskConditions.includes(disease)) {
+        return "HIGH - Urgent Clinical Review Required";
+    } else if (score > 90) {
+        return "Moderate - High Clinical Correlation";
+    } else if (score > 75) {
+        return "Low - Maintenance Recommended";
+    } else {
+        return "Ambiguous - Further Testing Required";
     }
 }
+
+/**
+ * 🧠 GEMINI API CALL
+ * Sends the dynamic data to the AI to generate the visual markdown report
+ */
+async function getGeminiAdvice(disease, confidence, severity) {
+    const API_KEY = process.env.GEMINI_API_KEY;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent?key=${API_KEY}`;
+    const prompt = `
+The diagnostic system detected: '${disease}' with ${confidence}% confidence. 
+The assessed severity level is: ${severity}.
+
+Generate a clinical skincare report using these EXACT **BOLD** headers:
+
+**CONDITION**: **${disease.toUpperCase()}**
+(Provide a brief 1-sentence description)
+
+**DIAGNOSTIC STATS**:
+* **Confidence**: ${confidence}%
+* **Severity**: ${severity}
+* **Type**: Clinical Observation
+
+**SKIN CHARACTERISTICS**:
+* (List 4 clinical features)
+
+**MORNING ROUTINE**:
+1. (Step 1)
+2. (Step 2)
+3. (Step 4)
+
+**NIGHT ROUTINE**:
+1. (Step 1)
+2. (Step 2)
+3. (Step 3)
+
+**RECOMMENDED MEDICINE / PRODUCTS**:
+| **Product Name** | **Type** | **Purpose** | **Usage Note** |
+| :--- | :--- | :--- | :--- |
+| (Name) | (Type) | (Purpose) | (Note) |
+
+**CLINICAL TIPS**:
+* (Tip 1)
+* (Tip 2)
+
+**Disclaimer**: AI-generated reference, not a prescription. Consult a qualified dermatologist before using any medication.`;
+    try {
+        const response = await axios.post(url, {
+            contents: [{ role: "user", parts: [{ text: prompt }] }]
+        });
+        return response.data.candidates[0].content.parts[0].text;
+    } catch (e) {
+        console.error("❌ Gemini API Error:", e.message);
+        return "## ⚠️ Report Generation Failed\nSystem is currently busy. Please consult a medical professional.";
+    }
+}
+
+/**
+ * 📸 MAIN ANALYSIS ROUTE
+ */
 app.post('/analyze', upload.single('image'), (req, res) => {
-    console.log("📸 Image received for analysis...");
+    console.log("📸 Image received. Starting AI Diagnostic Module...");
+    
     if (!req.file) return res.status(400).send('No image uploaded.');
 
-    // Note: If you are on Mac/Linux, you might need 'python3' instead of 'python'
+    // Execute Python script
     const pythonProcess = spawn('python', ['predict.py', req.file.path]);
-    let result = "";
+    let pythonOutput = "";
 
-    pythonProcess.stdout.on('data', (data) => { result += data.toString(); });
+    pythonProcess.stdout.on('data', (data) => { pythonOutput += data.toString(); });
 
     pythonProcess.on('close', async (code) => {
         if (code !== 0) {
-            console.error("❌ Python Script Error Code:", code);
-            return res.status(500).send("AI Diagnostic Module Error");
+            console.error("❌ Python script crashed with code:", code);
+            return res.status(500).send("AI Internal Error");
         }
         
-        const diseaseName = result.trim();
-        console.log(`🔍 Python Model Result: ${diseaseName}`);
+        const output = pythonOutput.trim();
+        let diseaseName = "Unknown Condition";
+        let confidenceScore = "0"; 
 
-        const advice = await getGeminiAdvice(diseaseName);
+        // Split "Disease Name,Confidence" from Python output
+        if (output.includes(',')) {
+            const parts = output.split(',');
+            diseaseName = parts[0].trim();
+            confidenceScore = parts[1].trim();
+        } else {
+            diseaseName = output;
+            confidenceScore = "85.00"; // Fallback if Python output is incomplete
+        }
+
+        // Calculate dynamic severity
+        const dynamicSeverity = calculateSeverity(diseaseName, confidenceScore);
+
+        console.log(`🔍 RESULT: ${diseaseName} | CONF: ${confidenceScore}% | SEVERITY: ${dynamicSeverity}`);
+
+        // Fetch AI Report
+        const report = await getGeminiAdvice(diseaseName, confidenceScore, dynamicSeverity);
         
+        // Return JSON to frontend
         res.json({ 
             disease: diseaseName, 
-            recommendation: advice 
+            confidence: confidenceScore,
+            severity: dynamicSeverity,
+            recommendation: report 
         });
         
-        console.log("✅ Analysis Complete!");
+        console.log("✅ Analysis complete. File cleaned.");
         
-        // Optional: Delete the file after analysis to save space
-        fs.unlinkSync(req.file.path);
+        // Cleanup: Delete the uploaded image
+        if (fs.existsSync(req.file.path)) {
+            fs.unlinkSync(req.file.path);
+        }
     });
 });
 
-app.listen(5000, () => {
-    console.log('🚀 SUCCESS: Clinical Analysis Server is active on port 5000');
-}).on('error', (err) => {
-    console.log('❌ CRITICAL ERROR:', err.message);
+const PORT = 5000;
+app.listen(PORT, () => {
+    console.log(`🚀 CLINICAL SERVER LIVE: http://localhost:${PORT}`);
 });

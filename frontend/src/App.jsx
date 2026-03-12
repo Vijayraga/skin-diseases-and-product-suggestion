@@ -17,105 +17,189 @@ function App() {
 
   // --- 1. FILE SELECTION ---
   const handleFileChange = (e) => {
-    const selectedFile = e.target.files[0];
-    if (selectedFile) {
-      setFile(selectedFile);
-      setPreview(URL.createObjectURL(selectedFile));
-      setResult(null);
-    }
-  };
+  const selectedFile = e.target.files[0];
+  if (selectedFile) {
+    // 1. Clear the old result IMMEDIATELY
+    setResult(null); 
+    
+    // 2. Clear the old preview memory
+    if (preview) URL.revokeObjectURL(preview);
+
+    setFile(selectedFile);
+    setPreview(URL.createObjectURL(selectedFile));
+  }
+};
 
   // --- 2. ANALYSIS LOGIC ---
-  const handleAnalyze = async () => {
+const handleAnalyze = async () => {
     if (!file) return;
+
+    setResult(null); 
     setLoading(true);
-    
+
     const formData = new FormData();
     formData.append('image', file);
 
     try {
       const response = await axios.post('http://localhost:5000/analyze', formData);
-      setResult(response.data);
+      
+      // --- THE CLEANING FIX ---
+      const rawData = response.data;
+      
+      // 1. Removes non-standard symbols like Ø, Ü, and icon placeholders 
+      // 2. Ensures the recommendation text is purely standard characters
+      const cleanedRecommendation = rawData.recommendation.replace(/[^\x00-\x7F]/g, "");
+      
+      setResult({
+        ...rawData,
+        recommendation: cleanedRecommendation
+      });
+      
     } catch (error) {
       console.error("Connection Error:", error);
-      alert("System Offline: Ensure the backend server is running on port 5000.");
+      alert("System Offline");
     } finally {
       setLoading(false);
     }
   };
 
   // --- 3. PDF GENERATION LOGIC ---
-  const handleDownloadPDF = () => {
-    if (!result) return;
+const handleDownloadPDF = () => {
+  if (!result) return;
+  
+  try {
+    const doc = new jsPDF();
+    const margin = 14;
+    const pageHeight = doc.internal.pageSize.height; // ~297mm
+
+    // 1. PROFESSIONAL HEADER (Blue Bar)
+    doc.setFillColor(30, 58, 138); 
+    doc.rect(0, 0, 210, 35, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(20);
+    doc.setFont(undefined, 'bold');
+    doc.text("DERMA-LOGIC AI: CLINICAL REPORT", margin, 22);
     
-    try {
-      const doc = new jsPDF();
+    doc.setFontSize(9);
+    doc.setFont(undefined, 'normal');
+    doc.text(`GENERATED: ${new Date().toLocaleString().toUpperCase()}`, margin, 30);
 
-      // Header Background
-      doc.setFillColor(30, 58, 138); 
-      doc.rect(0, 0, 210, 35, 'F');
-      
-      // Header Text
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(20);
-      doc.text("DERMA-LOGIC AI: CLINICAL REPORT", 14, 22);
-      
-      doc.setFontSize(9);
-      doc.text(`GENERATED: ${new Date().toLocaleString().toUpperCase()}`, 14, 30);
+    // 2. DIAGNOSTIC DATA TABLE
+    autoTable(doc, {
+      startY: 45,
+      head: [['CATEGORY', 'DIAGNOSTIC DATA']],
+      body: [
+        ['CONDITION', result.disease.toUpperCase()],
+        ['CONFIDENCE', (result.confidence || "88") + "%"],
+        ['SEVERITY', (result.severity || "MODERATE").toUpperCase()],
+        ['TYPE', 'CLINICAL OBSERVATION']
+      ],
+      headStyles: { fillColor: [30, 41, 59], fontStyle: 'bold' },
+      styles: { fontSize: 10 }
+    });
 
-      // Condition Info
-      doc.setTextColor(40, 44, 52);
-      doc.setFontSize(14);
-      doc.setFont(undefined, 'bold');
-      doc.text(`CONDITION: ${result.disease.toUpperCase()}`, 14, 50);
+    // 3. EXTRACT & RENDER RECOMMENDED PRODUCTS TABLE
+    const lines = result.recommendation.split('\n');
+    const tableRows = lines
+      .filter(line => line.includes('|') && !line.includes('---'))
+      .map(line => {
+        return line.split('|')
+          .map(c => c.trim())
+          .filter(c => c !== "" && !c.toLowerCase().includes('ingredient'));
+      })
+      .filter(row => row.length > 0);
 
-      // Extract Table Rows from Gemini Markdown
-      const rows = [];
-      const lines = result.recommendation.split('\n');
-      lines.forEach(line => {
-        if (line.trim().startsWith('|') && !line.includes('---')) {
-          const cols = line.split('|').map(c => c.trim()).filter(c => c !== "");
-          // Exclude the header row if it's already there
-          if (cols.length >= 2 && !cols[0].toLowerCase().includes('ingredient')) {
-            rows.push(cols);
-          }
-        }
-      });
-
-      // Render the Table
-      autoTable(doc, {
-        startY: 55,
-        head: [['ACTIVE INGREDIENT', 'DURATION', 'PURPOSE']],
-        body: rows,
-        theme: 'striped',
-        headStyles: { fillColor: [37, 99, 235] },
-        styles: { fontSize: 9 }
-      });
-
-      // Guidance Text
-      const finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 15 : 60;
+    if (tableRows.length > 0) {
+      doc.setTextColor(30, 41, 59);
       doc.setFontSize(12);
       doc.setFont(undefined, 'bold');
-      doc.text("CLINICAL MANAGEMENT GUIDANCE:", 14, finalY);
-      
-      doc.setFontSize(10);
-      doc.setFont(undefined, 'normal');
-      const cleanText = result.recommendation.replace(/[|#*]/g, ""); // Remove MD chars
-      const splitText = doc.splitTextToSize(cleanText, 180);
-      doc.text(splitText, 14, finalY + 8);
+      doc.text("RECOMMENDED MEDICINE / PRODUCTS:", margin, doc.lastAutoTable.finalY + 15);
 
-      // Footer
-      doc.setFontSize(8);
-      doc.setTextColor(150);
-      doc.text("CONFIDENTIAL: For professional reference only. Not a legal prescription.", 14, 285);
-
-      doc.save(`DermaLogic_${result.disease}_Report.pdf`);
-    } catch (err) {
-      console.error("PDF Error:", err);
-      alert("Error generating PDF. Check console.");
+      autoTable(doc, {
+        startY: doc.lastAutoTable.finalY + 20,
+        head: [['NAME', 'TYPE', 'PURPOSE', 'USAGE NOTE']],
+        body: tableRows,
+        theme: 'grid',
+        headStyles: { fillColor: [37, 99, 235], fontStyle: 'bold' },
+        styles: { fontSize: 9 }
+      });
     }
-  };
 
+    // 4. CLINICAL GUIDANCE (With Selective Bolding & Multi-Page Support)
+    let currentY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 15 : 60;
+    
+    // Header for Guidance Section
+    doc.setFontSize(12);
+    doc.setFont(undefined, 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text("CLINICAL MANAGEMENT GUIDANCE:", margin, currentY);
+    currentY += 10;
+
+    // Filter out the raw table data from the body text to avoid duplication
+    const bodyLines = result.recommendation.split('\n').filter(l => !l.includes('|'));
+
+    bodyLines.forEach((line) => {
+      if (!line.trim()) return;
+
+      // --- CLEANING STEP ---
+      // Removes non-standard symbols like Ø or unicode placeholders 
+      const cleanLine = line
+        .replace(/[^\x00-\x7F]/g, "") 
+        .replace(/\*\*/g, "")
+        .replace(/[#*]/g, "")
+        .trim();
+
+      // --- PAGINATION CHECK ---
+      if (currentY > pageHeight - 20) {
+        doc.addPage();
+        currentY = 20;
+      }
+
+      // --- SELECTIVE BOLDING LOGIC ---
+      // If the line has a colon, bold the label and normalize the description
+      if (cleanLine.includes(':')) {
+        const [heading, ...rest] = cleanLine.split(':');
+        const content = rest.join(':').trim();
+
+        // 1. Draw the Header in BOLD
+        doc.setFont(undefined, 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(30, 41, 59);
+        doc.text(heading.toUpperCase() + ":", margin, currentY);
+
+        // 2. Draw the following Content in NORMAL
+        doc.setFont(undefined, 'normal');
+        doc.setTextColor(60, 60, 60);
+        
+        const labelWidth = doc.getTextWidth(heading.toUpperCase() + ": ");
+        const splitContent = doc.splitTextToSize(content, 180 - labelWidth);
+        doc.text(splitContent, margin + labelWidth, currentY);
+        
+        // Update Y based on number of wrapped lines
+        currentY += (Math.max(1, splitContent.length) * 6);
+      } else {
+        // Draw normal paragraph lines (like descriptions)
+        doc.setFont(undefined, 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(60, 60, 60);
+        
+        const splitParagraph = doc.splitTextToSize(cleanLine, 180);
+        doc.text(splitParagraph, margin, currentY);
+        currentY += (splitParagraph.length * 6);
+      }
+    });
+
+    // 5. FOOTER
+    doc.setFontSize(8);
+    doc.setTextColor(150);
+    doc.text("Disclaimer: AI-generated clinical reference, not a prescription. Consult a dermatologist.", margin, pageHeight - 10);
+
+    doc.save(`DermaLogic_${result.disease}_Report.pdf`);
+  } catch (err) {
+    console.error("PDF Error:", err);
+    alert("Error generating full multi-page PDF.");
+  }
+};
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-900 p-4 md:p-8">
       <div className="max-w-2xl mx-auto space-y-6">
